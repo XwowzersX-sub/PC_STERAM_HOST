@@ -11,6 +11,8 @@ async function loadScreens(){
   if(!screens.length)say("No display was found. Check Windows display settings.");
 }
 async function stop(){
+  window.pcstream.setInputEnabled(false);
+  $("allowInput").checked=false;$("allowInput").disabled=true;
   try{ws?.close();}catch{} try{pc?.close();}catch{}
   displayStream?.getTracks().forEach(t=>t.stop());
   ws=null;pc=null;displayStream=null;roomId=null;offerStarted=false;status("Not streaming");
@@ -47,8 +49,16 @@ async function start(){
         pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",candidate:e.candidate});};
         pc.onconnectionstatechange=()=>{if(pc)status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);};
         const channel=pc.createDataChannel("pcstream-control");
-        channel.onmessage=e=>{try{const input=JSON.parse(e.data);if(["key","pointer","button"].includes(input.type))console.info("Control input received; injection is disabled in this build.");}catch{}};
+        channel.onmessage=e=>{
+          try{
+            const input=JSON.parse(e.data);
+            if($("allowInput").checked && ["key","pointer","button","wheel"].includes(input.type)){
+              window.pcstream.sendInput(input);
+            }
+          }catch(err){console.warn("Ignored invalid control message",err);}
+        };
         status("Waiting for viewer");say("Host is ready. Open the browser client, enter the room code and PIN, and connect.");
+        $("allowInput").disabled=false;
         $("stop").disabled=false;
       }catch(err){say("Could not capture the screen: "+err.message);await stop();}
     }else if(m.type==="viewer-connected"){await makeOffer();}
@@ -57,9 +67,13 @@ async function start(){
     else if(m.type==="viewer-disconnected"){say("Viewer disconnected. Your temporary room remains available.");offerStarted=false;try{pc?.close();}catch{}pc=null;}
   };
   ws.onerror=()=>{say("Could not reach the signaling server. Check the URL and Render deployment.");status("Connection error");};
-  ws.onclose=()=>{if(pc){pc.close();pc=null;}displayStream?.getTracks().forEach(t=>t.stop());status("Disconnected");$("start").disabled=false;$("stop").disabled=true;};
+  ws.onclose=()=>{if(pc){pc.close();pc=null;}displayStream?.getTracks().forEach(t=>t.stop());window.pcstream.setInputEnabled(false);$("allowInput").checked=false;$("allowInput").disabled=true;status("Disconnected");$("start").disabled=false;$("stop").disabled=true;};
 }
 $("refresh").addEventListener("click",loadScreens);
 $("start").addEventListener("click",start);
 $("stop").addEventListener("click",stop);
+$("allowInput").addEventListener("change",()=>{
+  window.pcstream.setInputEnabled($("allowInput").checked);
+  say($("allowInput").checked?"Remote keyboard and mouse are enabled for the paired viewer.":"Remote keyboard and mouse are disabled.");
+});
 loadScreens().catch(e=>say("Screen listing failed: "+e.message));
