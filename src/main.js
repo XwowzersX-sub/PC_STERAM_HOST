@@ -1,5 +1,115 @@
 const { app, BrowserWindow, ipcMain, desktopCapturer, shell } = require("electron");
 const path = require("path");
+const fs = require("fs");
+const { spawn } = require("child_process");
+
+let inputWorker = null;
+let inputEnabled = false;
+const heldKeys = new Set();
+const heldButtons = new Set();
+
+const inputWorkerScript = String.raw\`
+$ErrorActionPreference = "Stop"
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class PCStreamInput {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct INPUT { public uint type; public InputUnion U; }
+
+  [StructLayout(LayoutKind.Explicit)]
+  public struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MOUSEINPUT {
+    public int dx; public int dy; public uint mouseData; public uint dwFlags;
+    public uint time; public UIntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct KEYBDINPUT {
+    public ushort wVk; public ushort wScan; public uint dwFlags;
+    public uint time; public UIntPtr dwExtraInfo;
+  }
+
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+  static void SendMouse(uint flags, int dx, int dy, uint data) {
+    INPUT i = new INPUT(); i.type = 0;
+    i.U.mi.dx = dx; i.U.mi.dy = dy; i.U.mi.mouseData = data; i.U.mi.dwFlags = flags;
+    SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void Key(int vk, bool down) {
+    INPUT i = new INPUT(); i.type = 1;
+    i.U.ki.wVk = (ushort)vk; i.U.ki.dwFlags = down ? 0u : 2u;
+    SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void Move(int dx, int dy) { SendMouse(0x0001, dx, dy, 0); }
+
+  public static void Button(int button, bool down) {
+    uint flags = 0;
+    if (button == 0) flags = down ? 0x0002u : 0x0004u;
+    else if (button == 1) flags = down ? 0x0020u : 0x0040u;
+    else if (button == 2) flags = down ? 0x0008u : 0x0010u;
+    if (flags != 0) SendMouse(flags, 0, 0, 0);
+  }
+
+  public static void Wheel(int delta) {
+    if (delta == 0) return;
+    int amount = Math.Max(-1200, Math.Min(1200, delta));
+    SendMouse(0x0800, 0, 0, unchecked((uint)amount));
+  }
+}
+'@
+
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  try {
+    $m = ConvertFrom-Json -InputObject $line
+    switch ($m.type) {
+      "key" { [PCStreamInput]::Key([int]$m.vk, [bool]$m.down) }
+      "pointer" { [PCStreamInput]::Move([int]$m.dx, [int]$m.dy) }
+      "button" { [PCStreamInput]::Button([int]$m.button, [bool]$m.down) }
+      "wheel" { [PCStreamInput]::Wheel([int]$m.delta) }
+    }
+  } catch { }
+}
+\`;
+
+function startInputWorker() {
+  if (inputWorker) return;
+  const scriptPath = path.join(app.getPath("userData"), "pcstream-input-worker.ps1");
+  fs.writeFileSync(scriptPath, inputWorkerScript, "utf8");
+  inputWorker = spawn("powershell.exe", [
+    "-NoProfile", "-NoLogo", "-NonInteractive",
+    "-ExecutionPolicy", "Bypass", "-File", scriptPath
+  ], { windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
+  inputWorker.on("error", err => console.error("Input worker error:", err));
+  inputWorker.stderr.on("data", data => console.error("Input worker:", String(data)));
+  inputWorker.on("exit", () => { inputWorker = null; });
+}
+
+function writeInput(value) {
+  if (inputWorker?.stdin?.writable) inputWorker.stdin.write(JSON.stringify(value) + "\n");
+}
+
+function stopInputWorker() {
+  if (!inputWorker) return;
+  for (const vk of heldKeys) writeInput({ type: "key", vk, down: false });
+  for (const button of heldButtons) writeInput({ type: "button", button, down: false });
+  heldKeys.clear();
+  heldButtons.clear();
+  const worker = inputWorker;
+  inputWorker = null;
+  try { worker.stdin.end(); } catch {}
+  setTimeout(() => { try { worker.kill(); } catch {} }, 800);
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -18,7 +128,8 @@ app.whenReady().then(() => {
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+app.on("window-all-closed", () => { inputEnabled = false; stopInputWorker(); if (process.platform !== "darwin") app.quit(); });
+app.on("before-quit", () => { inputEnabled = false; stopInputWorker(); });
 
 ipcMain.handle("pcstream:list-screens", async () => {
   const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 320, height: 180 } });
@@ -28,4 +139,27 @@ ipcMain.handle("pcstream:open-external", async (_event, url) => {
   if (typeof url !== "string" || !/^https:\/\//i.test(url)) return false;
   await shell.openExternal(url);
   return true;
+});
+
+ipcMain.on("pcstream:set-input-enabled", (event, enabled) => {
+  if (!BrowserWindow.fromWebContents(event.sender)) return;
+  inputEnabled = enabled === true;
+  if (inputEnabled) startInputWorker();
+  else stopInputWorker();
+});
+
+ipcMain.on("pcstream:send-input", (event, input) => {
+  if (!inputEnabled || !BrowserWindow.fromWebContents(event.sender) || !input || typeof input !== "object") return;
+
+  if (input.type === "key" && Number.isInteger(input.vk) && input.vk > 0 && input.vk <= 255 && typeof input.down === "boolean") {
+    if (input.down) heldKeys.add(input.vk); else heldKeys.delete(input.vk);
+    writeInput({ type: "key", vk: input.vk, down: input.down });
+  } else if (input.type === "pointer" && Number.isFinite(input.dx) && Number.isFinite(input.dy)) {
+    writeInput({ type: "pointer", dx: Math.max(-500, Math.min(500, Math.trunc(input.dx))), dy: Math.max(-500, Math.min(500, Math.trunc(input.dy))) });
+  } else if (input.type === "button" && [0, 1, 2].includes(input.button) && typeof input.down === "boolean") {
+    if (input.down) heldButtons.add(input.button); else heldButtons.delete(input.button);
+    writeInput({ type: "button", button: input.button, down: input.down });
+  } else if (input.type === "wheel" && Number.isFinite(input.delta)) {
+    writeInput({ type: "wheel", delta: Math.max(-1200, Math.min(1200, Math.trunc(input.delta))) });
+  }
 });
