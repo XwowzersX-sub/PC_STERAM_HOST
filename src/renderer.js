@@ -47,7 +47,7 @@ async function start(){
         pc=new RTCPeerConnection(rtcConfig);
         displayStream.getTracks().forEach(track=>pc.addTrack(track,displayStream));
         pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",candidate:e.candidate});};
-        pc.onconnectionstatechange=()=>{if(pc)status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);};
+        pc.onconnectionstatechange=()=>{if(!pc)return;status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);if(["disconnected","failed","closed"].includes(pc.connectionState)){window.pcstream.setInputEnabled(false);$("allowInput").checked=false;say("Viewer disconnected. Remote input has been disabled.");}};
         const channel=pc.createDataChannel("pcstream-control");
         channel.onmessage=e=>{
           try{
@@ -64,7 +64,7 @@ async function start(){
     }else if(m.type==="viewer-connected"){await makeOffer();}
     else if(m.type==="answer"&&pc){await pc.setRemoteDescription(m.description);}
     else if(m.type==="candidate"&&pc){try{await pc.addIceCandidate(m.candidate);}catch(err){console.warn(err);}}
-    else if(m.type==="viewer-disconnected"){say("Viewer disconnected. Your temporary room remains available.");offerStarted=false;try{pc?.close();}catch{}pc=null;}
+    else if(m.type==="viewer-disconnected"){offerStarted=false;try{pc?.close();}catch{}pc=null;window.pcstream.setInputEnabled(false);$("allowInput").checked=false;say("Viewer disconnected. Remote input has been disabled.");}
   };
   ws.onerror=()=>{say("Could not reach the signaling server. Check the URL and Render deployment.");status("Connection error");};
   ws.onclose=()=>{if(pc){pc.close();pc=null;}displayStream?.getTracks().forEach(t=>t.stop());window.pcstream.setInputEnabled(false);$("allowInput").checked=false;$("allowInput").disabled=true;status("Disconnected");$("start").disabled=false;$("stop").disabled=true;};
