@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-let ws = null, pc = null, roomId = null;
+let ws = null, pc = null, roomId = null, displayStream = null, offerStarted = false;
 const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 function status(value){$("state").textContent=value;}
 function say(value){$("message").textContent=value;}
@@ -12,8 +12,18 @@ async function loadScreens(){
 }
 async function stop(){
   try{ws?.close();}catch{} try{pc?.close();}catch{}
-  ws=null;pc=null;roomId=null;status("Not streaming");
+  displayStream?.getTracks().forEach(t=>t.stop());
+  ws=null;pc=null;displayStream=null;roomId=null;offerStarted=false;status("Not streaming");
   $("room").textContent="—";$("pin").textContent="—";$("start").disabled=false;$("stop").disabled=true;
+}
+async function makeOffer(){
+  if(offerStarted||!pc||!displayStream)return;
+  offerStarted=true;
+  try{
+    const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+    send({type:"offer",description:pc.localDescription});
+    status("Waiting for video connection");say("A viewer joined. Negotiating the video stream…");
+  }catch(err){say("Could not start the video connection: "+err.message);status("Error");}
 }
 async function start(){
   const serverUrl=$("server").value.trim().replace(/\/$/,"");
@@ -24,34 +34,30 @@ async function start(){
   $("room").textContent=roomId;$("pin").textContent=pin;
   const wsUrl=serverUrl.replace(/^https:/i,"wss:")+"/signal";
   ws=new WebSocket(wsUrl);
-  ws.onopen=async()=>{
-    send({type:"host-register",roomId,pinHash:await hashPin(pin)});
-  };
+  ws.onopen=async()=>send({type:"host-register",roomId,pinHash:await hashPin(pin)});
   ws.onmessage=async ev=>{
     const m=JSON.parse(ev.data);
     if(m.type==="error"){say(m.message);status("Error");await stop();return;}
     if(m.type==="host-ready"){
       try{
         const sourceId=$("screen").value;
-        const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:30}}});
+        displayStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:30}}});
         pc=new RTCPeerConnection(rtcConfig);
-        stream.getTracks().forEach(track=>pc.addTrack(track,stream));
+        displayStream.getTracks().forEach(track=>pc.addTrack(track,displayStream));
         pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",candidate:e.candidate});};
-        pc.onconnectionstatechange=()=>{status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);};
+        pc.onconnectionstatechange=()=>{if(pc)status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);};
         const channel=pc.createDataChannel("pcstream-control");
-        channel.onmessage=e=>{try{const input=JSON.parse(e.data); if(["key","pointer","button"].includes(input.type)) console.info("Control input received; injection is disabled in this build.");}catch{}};
-        const offer=await pc.createOffer();await pc.setLocalDescription(offer);
-        send({type:"offer",description:pc.localDescription});
+        channel.onmessage=e=>{try{const input=JSON.parse(e.data);if(["key","pointer","button"].includes(input.type))console.info("Control input received; injection is disabled in this build.");}catch{}};
         status("Waiting for viewer");say("Host is ready. Open the browser client, enter the room code and PIN, and connect.");
         $("stop").disabled=false;
       }catch(err){say("Could not capture the screen: "+err.message);await stop();}
-    }else if(m.type==="viewer-connected"){say("A viewer has paired. Negotiating the video stream…");}
+    }else if(m.type==="viewer-connected"){await makeOffer();}
     else if(m.type==="answer"&&pc){await pc.setRemoteDescription(m.description);}
     else if(m.type==="candidate"&&pc){try{await pc.addIceCandidate(m.candidate);}catch(err){console.warn(err);}}
-    else if(m.type==="viewer-disconnected"){say("Viewer disconnected. Your temporary room remains available.");}
+    else if(m.type==="viewer-disconnected"){say("Viewer disconnected. Your temporary room remains available.");offerStarted=false;try{pc?.close();}catch{}pc=null;}
   };
   ws.onerror=()=>{say("Could not reach the signaling server. Check the URL and Render deployment.");status("Connection error");};
-  ws.onclose=()=>{if(pc){pc.close();pc=null;}status("Disconnected");};
+  ws.onclose=()=>{if(pc){pc.close();pc=null;}displayStream?.getTracks().forEach(t=>t.stop());status("Disconnected");$("start").disabled=false;$("stop").disabled=true;};
 }
 $("refresh").addEventListener("click",loadScreens);
 $("start").addEventListener("click",start);
