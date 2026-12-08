@@ -1,0 +1,15 @@
+{
+  "name": "pc-stream-host",
+  "version": "0.1.0",
+  "description": "Windows desktop host for PC Stream",
+  "main": "src/main.js",
+  "scripts": { "start": "electron .", "dist": "electron-builder --win nsis" },
+  "devDependencies": { "electron": "^34.2.0", "electron-builder": "^25.1.8" },
+  "build": {
+    "appId": "com.pcstream.host",
+    "productName": "PC Stream Host",
+    "files": ["src/**/*", "package.json"],
+    "win": { "target": ["nsis"] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}
