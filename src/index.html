@@ -4,12 +4,13 @@
 <header><div class="logo">▣</div><div><h1>PC Stream Host</h1><p>Share this PC with your browser client.</p></div><span id="state" class="state">Not streaming</span></header>
 <section class="card">
 <h2>Connection settings</h2>
-<label>Signaling server URL<input id="server" value="https://YOUR-RENDER-SERVICE.onrender.com" spellcheck="false"></label>
+<label>Signaling server URL<input id="server" value="https://pc-stream-signaling.onrender.com" spellcheck="false"></label>
 <label>Screen<select id="screen"></select></label>
 <div class="row"><button id="refresh" class="secondary">Refresh screens</button><button id="start">Start host</button><button id="stop" class="secondary" disabled>Stop</button></div>
 <div class="pair"><div><small>ROOM CODE</small><strong id="room">—</strong></div><div><small>LOCAL PIN</small><strong id="pin">—</strong></div></div>
+<label class="permission"><input id="allowInput" type="checkbox" disabled><span><strong>Allow remote keyboard and mouse</strong><small>Only enable this when you trust the person connected with your room code and PIN.</small></span></label>
 <p id="message" class="message">Start the host to create a temporary room code and PIN. Keep the PIN private.</p>
 </section>
-<section class="card"><h2>Privacy & safety</h2><ul><li>Only one viewer can connect at a time.</li><li>A new temporary PIN is generated each time you start hosting.</li><li>Stop hosting or close this app to end the session.</li><li>Video uses WebRTC. This initial build does not yet enable remote keyboard or mouse control.</li></ul></section>
+<section class="card"><h2>Privacy & safety</h2><ul><li>Only one viewer can connect at a time.</li><li>A new temporary PIN is generated each time you start hosting.</li><li>Stop hosting or close this app to end the session.</li><li>Uncheck remote input or press Stop to revoke keyboard and mouse access.</li></ul></section>
 <footer>Keep this app open and your PC awake while connecting.</footer>
 </main><script src="renderer.js"></script></body></html>
