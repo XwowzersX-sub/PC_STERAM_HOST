@@ -18,6 +18,40 @@ async function stop(){
   ws=null;pc=null;displayStream=null;roomId=null;offerStarted=false;status("Not streaming");
   $("room").textContent="—";$("pin").textContent="—";$("start").disabled=false;$("stop").disabled=true;
 }
+function createPeerConnection(){
+  try { pc?.close(); } catch {}
+  pc = new RTCPeerConnection(rtcConfig);
+  displayStream.getTracks().forEach(track=>{
+    try { track.contentHint = "motion"; } catch {}
+    const sender = pc.addTrack(track,displayStream);
+    try {
+      const params = sender.getParameters();
+      if (params.encodings?.length) {
+        params.encodings[0].maxFramerate = 60;
+        params.encodings[0].maxBitrate = 12000000;
+        sender.setParameters(params).catch(err=>console.warn("Could not apply stream quality hints:",err));
+      }
+    } catch(err) { console.warn("Stream quality hints unavailable:",err); }
+  });
+  pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",candidate:e.candidate});};
+  pc.onconnectionstatechange=()=>{
+    if(!pc)return;
+    status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);
+    if(["disconnected","failed","closed"].includes(pc.connectionState)){
+      window.pcstream.setInputEnabled(false);$("allowInput").checked=false;
+      say("Viewer disconnected. Remote input has been disabled.");
+    }
+  };
+  const channel=pc.createDataChannel("pcstream-control");
+  channel.onmessage=e=>{
+    try{
+      const input=JSON.parse(e.data);
+      if($("allowInput").checked && ["key","pointer","button","wheel"].includes(input.type)){
+        window.pcstream.sendInput(input);
+      }
+    }catch(err){console.warn("Ignored invalid control message",err);}
+  };
+}
 async function makeOffer(){
   if(offerStarted||!pc||!displayStream)return;
   offerStarted=true;
@@ -44,39 +78,24 @@ async function start(){
       try{
         const sourceId=$("screen").value;
         displayStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:60}}});
-        pc=new RTCPeerConnection(rtcConfig);
-        displayStream.getTracks().forEach(track=>{
-          // Prioritize smooth desktop motion and request the full 60 FPS budget.
-          try { track.contentHint = "motion"; } catch {}
-          const sender = pc.addTrack(track,displayStream);
-          try {
-            const params = sender.getParameters();
-            if (params.encodings?.length) {
-              params.encodings[0].maxFramerate = 60;
-              params.encodings[0].maxBitrate = 12000000;
-              sender.setParameters(params).catch(err=>console.warn("Could not apply stream quality hints:",err));
-            }
-          } catch(err) { console.warn("Stream quality hints unavailable:",err); }
-        });
-        pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",candidate:e.candidate});};
-        pc.onconnectionstatechange=()=>{if(!pc)return;status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);if(["disconnected","failed","closed"].includes(pc.connectionState)){window.pcstream.setInputEnabled(false);$("allowInput").checked=false;say("Viewer disconnected. Remote input has been disabled.");}};
-        const channel=pc.createDataChannel("pcstream-control");
-        channel.onmessage=e=>{
-          try{
-            const input=JSON.parse(e.data);
-            if($("allowInput").checked && ["key","pointer","button","wheel"].includes(input.type)){
-              window.pcstream.sendInput(input);
-            }
-          }catch(err){console.warn("Ignored invalid control message",err);}
-        };
+        createPeerConnection();
         status("Waiting for viewer");say("Host is ready. Open the browser client, enter the room code and PIN, and connect.");
         $("allowInput").disabled=false;
         $("stop").disabled=false;
       }catch(err){say("Could not capture the screen: "+err.message);await stop();}
-    }else if(m.type==="viewer-connected"){await makeOffer();}
+    }else if(m.type==="viewer-connected"){
+      if(!pc) createPeerConnection();
+      await makeOffer();
+    }
     else if(m.type==="answer"&&pc){await pc.setRemoteDescription(m.description);}
     else if(m.type==="candidate"&&pc){try{await pc.addIceCandidate(m.candidate);}catch(err){console.warn(err);}}
-    else if(m.type==="viewer-disconnected"){offerStarted=false;try{pc?.close();}catch{}pc=null;window.pcstream.setInputEnabled(false);$("allowInput").checked=false;say("Viewer disconnected. Remote input has been disabled.");}
+    else if(m.type==="viewer-disconnected"){
+      offerStarted=false;
+      try{pc?.close();}catch{}
+      pc=null;
+      window.pcstream.setInputEnabled(false);$("allowInput").checked=false;
+      say("Viewer disconnected. Remote input disabled; waiting for the same viewer to reconnect.");
+    }
   };
   ws.onerror=()=>{say("Could not reach the signaling server. Check the URL and Render deployment.");status("Connection error");};
   ws.onclose=()=>{if(pc){pc.close();pc=null;}displayStream?.getTracks().forEach(t=>t.stop());window.pcstream.setInputEnabled(false);$("allowInput").checked=false;$("allowInput").disabled=true;status("Disconnected");$("start").disabled=false;$("stop").disabled=true;};
