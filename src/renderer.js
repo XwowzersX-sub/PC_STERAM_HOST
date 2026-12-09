@@ -66,7 +66,12 @@ async function start(){
   if(!/^https:\/\//i.test(serverUrl)){say("Use your Render HTTPS service URL.");return;}
   if(!$("screen").value){say("Choose a screen first.");return;}
   $("start").disabled=true;status("Starting");say("Creating a secure session…");
-  roomId=crypto.randomUUID();const pin=String(Math.floor(100000+Math.random()*900000));
+  try {
+    roomId=await window.pcstream.getStableRoomId();
+  } catch(err) {
+    say("Could not load your saved room code: "+err.message);status("Error");$("start").disabled=false;return;
+  }
+  const pin=String(Math.floor(100000+Math.random()*900000));
   $("room").textContent=roomId;$("pin").textContent=pin;
   const wsUrl=serverUrl.replace(/^https:/i,"wss:")+"/signal";
   ws=new WebSocket(wsUrl);
@@ -79,7 +84,7 @@ async function start(){
         const sourceId=$("screen").value;
         displayStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:60}}});
         createPeerConnection();
-        status("Waiting for viewer");say("Host is ready. Open the browser client, enter the room code and PIN, and connect.");
+        status("Waiting for viewer");say("Host is ready. Your room code stays the same; this PIN changes every time you start hosting.");
         $("allowInput").disabled=false;
         $("stop").disabled=false;
       }catch(err){say("Could not capture the screen: "+err.message);await stop();}
