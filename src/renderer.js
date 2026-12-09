@@ -43,9 +43,21 @@ async function start(){
     if(m.type==="host-ready"){
       try{
         const sourceId=$("screen").value;
-        displayStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:30}}});
+        displayStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:60}}});
         pc=new RTCPeerConnection(rtcConfig);
-        displayStream.getTracks().forEach(track=>pc.addTrack(track,displayStream));
+        displayStream.getTracks().forEach(track=>{
+          // Prioritize smooth desktop motion and request the full 60 FPS budget.
+          try { track.contentHint = "motion"; } catch {}
+          const sender = pc.addTrack(track,displayStream);
+          try {
+            const params = sender.getParameters();
+            if (params.encodings?.length) {
+              params.encodings[0].maxFramerate = 60;
+              params.encodings[0].maxBitrate = 12000000;
+              sender.setParameters(params).catch(err=>console.warn("Could not apply stream quality hints:",err));
+            }
+          } catch(err) { console.warn("Stream quality hints unavailable:",err); }
+        });
         pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",candidate:e.candidate});};
         pc.onconnectionstatechange=()=>{if(!pc)return;status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);if(["disconnected","failed","closed"].includes(pc.connectionState)){window.pcstream.setInputEnabled(false);$("allowInput").checked=false;say("Viewer disconnected. Remote input has been disabled.");}};
         const channel=pc.createDataChannel("pcstream-control");
