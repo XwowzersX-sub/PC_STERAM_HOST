@@ -71,7 +71,12 @@ async function start(){
   } catch(err) {
     say("Could not load your saved room code: "+err.message);status("Error");$("start").disabled=false;return;
   }
-  const pin=String(Math.floor(100000+Math.random()*900000));
+  let pinNumber;
+  const pinRange = 900000;
+  const pinLimit = Math.floor(0x100000000 / pinRange) * pinRange;
+  const randomValues = new Uint32Array(1);
+  do { crypto.getRandomValues(randomValues); pinNumber = randomValues[0]; } while (pinNumber >= pinLimit);
+  const pin = String(100000 + (pinNumber % pinRange));
   $("room").textContent=roomId;$("pin").textContent=pin;
   const wsUrl=serverUrl.replace(/^https:/i,"wss:")+"/signal";
   ws=new WebSocket(wsUrl);
