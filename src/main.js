@@ -94,6 +94,14 @@ ipcMain.on("pcstream:set-input-enabled", (event, enabled) => {
   else stopInputWorker();
 });
 
+ipcMain.on("pcstream:release-inputs", (event) => {
+  if (!BrowserWindow.fromWebContents(event.sender)) return;
+  for (const vk of heldKeys) writeInput({ type: "key", vk, down: false });
+  for (const button of heldButtons) writeInput({ type: "button", button, down: false });
+  heldKeys.clear();
+  heldButtons.clear();
+});
+
 ipcMain.on("pcstream:send-input", (event, input) => {
   if (!inputEnabled || !BrowserWindow.fromWebContents(event.sender) || !input || typeof input !== "object") return;
 
