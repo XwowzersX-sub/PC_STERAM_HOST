@@ -38,8 +38,9 @@ function createPeerConnection(){
     if(!pc)return;
     status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);
     if(["disconnected","failed","closed"].includes(pc.connectionState)){
-      window.pcstream.setInputEnabled(false);$("allowInput").checked=false;
-      say("Viewer disconnected. Remote input has been disabled.");
+      // Keep the host's permission choice for the next viewer connection.
+      // No remote input can arrive while the data channel is disconnected.
+      say("Viewer disconnected. Remote-control permission is still enabled for the next connection.");
     }
   };
   const channel=pc.createDataChannel("pcstream-control");
@@ -103,8 +104,7 @@ async function start(){
       offerStarted=false;
       try{pc?.close();}catch{}
       pc=null;
-      window.pcstream.setInputEnabled(false);$("allowInput").checked=false;
-      say("Viewer disconnected. Remote input disabled; waiting for the same viewer to reconnect.");
+      say("Viewer disconnected. Remote-control permission is still enabled; waiting for the viewer to reconnect.");
     }
   };
   ws.onerror=()=>{say("Could not reach the signaling server. Check the URL and Render deployment.");status("Connection error");};
