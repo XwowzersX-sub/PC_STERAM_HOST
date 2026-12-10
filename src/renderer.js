@@ -51,10 +51,13 @@ function createPeerConnection(){
     if(!pc)return;
     if(pc.connectionState==="connected") status("Viewer connected");
     else if(["disconnected","failed","closed"].includes(pc.connectionState)){
+      window.pcstream.releaseInputs();
       say("Viewer disconnected. Screen capture, room code, PIN, and remote-control permission are being kept.");
     }
   };
   const channel=pc.createDataChannel("pcstream-control");
+  channel.onclose=()=>window.pcstream.releaseInputs();
+  channel.onerror=()=>window.pcstream.releaseInputs();
   channel.onmessage=e=>{
     try{
       const input=JSON.parse(e.data);
@@ -99,6 +102,7 @@ async function handleSignalMessage(m){
   }else if(m.type==="candidate"&&pc){
     try{await pc.addIceCandidate(m.candidate);}catch(err){console.warn("Could not add ICE candidate:",err);}
   }else if(m.type==="viewer-disconnected"){
+    window.pcstream.releaseInputs();
     offerStarted=false;
     try{pc?.close();}catch{}
     pc=null;
