@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
 let ws = null, pc = null, roomId = null, displayStream = null, offerStarted = false;
+let activePinHash = null, reconnectTimer = null, reconnectDelay = 1000, manuallyStopped = true;
 const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 function status(value){$("state").textContent=value;}
 function say(value){$("message").textContent=value;}
@@ -10,13 +11,25 @@ async function loadScreens(){
   for(const s of screens){const opt=document.createElement("option");opt.value=s.id;opt.textContent=s.name;select.append(opt);}
   if(!screens.length)say("No display was found. Check Windows display settings.");
 }
-async function stop(){
-  window.pcstream.setInputEnabled(false);
-  $("allowInput").checked=false;$("allowInput").disabled=true;
-  try{ws?.close();}catch{} try{pc?.close();}catch{}
-  displayStream?.getTracks().forEach(t=>t.stop());
-  ws=null;pc=null;displayStream=null;roomId=null;offerStarted=false;status("Not streaming");
-  $("room").textContent="—";$("pin").textContent="—";$("start").disabled=false;$("stop").disabled=true;
+function clearReconnect(){if(reconnectTimer){clearTimeout(reconnectTimer);reconnectTimer=null;}}
+function scheduleReconnect(){
+  if(manuallyStopped || reconnectTimer) return;
+  const delay=reconnectDelay;
+  reconnectDelay=Math.min(15000,reconnectDelay*2);
+  status("Reconnecting");
+  say("The signaling connection was interrupted. Screen capture and your host settings are being kept; reconnecting automatically…");
+  reconnectTimer=setTimeout(()=>{reconnectTimer=null;connectSignaling();},delay);
+}
+async function ensureCapture(){
+  if(displayStream && displayStream.getVideoTracks().some(t=>t.readyState==="live")) return;
+  const sourceId=$("screen").value;
+  if(!sourceId) throw new Error("Choose a screen first.");
+  displayStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:60}}});
+  for(const track of displayStream.getTracks()){
+    track.addEventListener("ended",()=>{
+      if(!manuallyStopped){status("Capture interrupted");say("Windows ended screen capture. Your host session is still open; press Stop before starting a new session.");}
+    });
+  }
 }
 function createPeerConnection(){
   try { pc?.close(); } catch {}
@@ -36,11 +49,9 @@ function createPeerConnection(){
   pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",candidate:e.candidate});};
   pc.onconnectionstatechange=()=>{
     if(!pc)return;
-    status(pc.connectionState==="connected"?"Viewer connected":pc.connectionState);
-    if(["disconnected","failed","closed"].includes(pc.connectionState)){
-      // Keep the host's permission choice for the next viewer connection.
-      // No remote input can arrive while the data channel is disconnected.
-      say("Viewer disconnected. Remote-control permission is still enabled for the next connection.");
+    if(pc.connectionState==="connected") status("Viewer connected");
+    else if(["disconnected","failed","closed"].includes(pc.connectionState)){
+      say("Viewer disconnected. Screen capture, room code, PIN, and remote-control permission are being kept.");
     }
   };
   const channel=pc.createDataChannel("pcstream-control");
@@ -60,55 +71,95 @@ async function makeOffer(){
     const offer=await pc.createOffer();await pc.setLocalDescription(offer);
     send({type:"offer",description:pc.localDescription});
     status("Waiting for video connection");say("A viewer joined. Negotiating the video stream…");
-  }catch(err){say("Could not start the video connection: "+err.message);status("Error");}
+  }catch(err){say("Could not start the video connection: "+err.message);status("Connection error");offerStarted=false;}
+}
+async function handleSignalMessage(m){
+  if(m.type==="error"){
+    say(m.message);status("Signaling error");
+    // A server restart or lost connection is recoverable. Do not clear the active host session.
+    try{ws?.close();}catch{}
+    return;
+  }
+  if(m.type==="host-ready"){
+    reconnectDelay=1000;
+    try{
+      await ensureCapture();
+      if(!pc || pc.connectionState==="closed") createPeerConnection();
+      status("Waiting for viewer");
+      say("Host is ready. Screen capture and host settings will stay active until you press Stop.");
+      $("allowInput").disabled=false;
+      $("stop").disabled=false;
+    }catch(err){say("Could not capture the screen: "+err.message);status("Capture error");}
+  }else if(m.type==="viewer-connected"){
+    if(!displayStream || !displayStream.getVideoTracks().some(t=>t.readyState==="live")) return;
+    if(!pc || pc.connectionState==="closed") createPeerConnection();
+    await makeOffer();
+  }else if(m.type==="answer"&&pc){
+    try{await pc.setRemoteDescription(m.description);}catch(err){console.warn("Could not apply viewer answer:",err);}
+  }else if(m.type==="candidate"&&pc){
+    try{await pc.addIceCandidate(m.candidate);}catch(err){console.warn("Could not add ICE candidate:",err);}
+  }else if(m.type==="viewer-disconnected"){
+    offerStarted=false;
+    try{pc?.close();}catch{}
+    pc=null;
+    status("Waiting for viewer");
+    say("Viewer disconnected. Screen capture, room code, PIN, and remote-control permission are unchanged. Waiting for another connection…");
+  }
+}
+function connectSignaling(){
+  if(manuallyStopped || !roomId || !activePinHash) return;
+  const serverUrl=$("server").value.trim().replace(/\/$/,"");
+  const wsUrl=serverUrl.replace(/^https:/i,"wss:")+"/signal";
+  const socket=new WebSocket(wsUrl);
+  ws=socket;
+  socket.onopen=()=>{if(ws===socket)socket.send(JSON.stringify({type:"host-register",roomId,pinHash:activePinHash}));};
+  socket.onmessage=async ev=>{
+    if(ws!==socket || manuallyStopped) return;
+    try{await handleSignalMessage(JSON.parse(ev.data));}
+    catch(err){console.warn("Signaling message error:",err);}
+  };
+  socket.onerror=()=>{if(ws===socket){status("Reconnecting");say("Signaling server is unavailable. Your screen capture and host settings are being kept while the host retries.");}};
+  socket.onclose=()=>{
+    if(ws!==socket || manuallyStopped) return;
+    ws=null;
+    try{pc?.close();}catch{}
+    pc=null;offerStarted=false;
+    // Intentionally keep displayStream alive and preserve the input permission checkbox.
+    scheduleReconnect();
+  };
+}
+async function stop(){
+  manuallyStopped=true;
+  clearReconnect();
+  const oldSocket=ws;ws=null;
+  try{oldSocket?.close();}catch{}
+  try{pc?.close();}catch{}
+  pc=null;
+  displayStream?.getTracks().forEach(t=>t.stop());
+  displayStream=null;roomId=null;activePinHash=null;offerStarted=false;reconnectDelay=1000;
+  window.pcstream.setInputEnabled(false);
+  $("allowInput").checked=false;$("allowInput").disabled=true;
+  status("Not streaming");say("Hosting stopped. Start host whenever you want to create a new session.");
+  $("room").textContent="—";$("pin").textContent="—";$("start").disabled=false;$("stop").disabled=true;
 }
 async function start(){
   const serverUrl=$("server").value.trim().replace(/\/$/,"");
   if(!/^https:\/\//i.test(serverUrl)){say("Use your Render HTTPS service URL.");return;}
   if(!$("screen").value){say("Choose a screen first.");return;}
   $("start").disabled=true;status("Starting");say("Creating a secure session…");
-  try {
-    roomId=await window.pcstream.getStableRoomId();
-  } catch(err) {
-    say("Could not load your saved room code: "+err.message);status("Error");$("start").disabled=false;return;
-  }
+  manuallyStopped=false;
+  try{roomId=await window.pcstream.getStableRoomId();}
+  catch(err){say("Could not load your saved room code: "+err.message);status("Error");manuallyStopped=true;$("start").disabled=false;return;}
   let pinNumber;
-  const pinRange = 900000;
-  const pinLimit = Math.floor(0x100000000 / pinRange) * pinRange;
-  const randomValues = new Uint32Array(1);
-  do { crypto.getRandomValues(randomValues); pinNumber = randomValues[0]; } while (pinNumber >= pinLimit);
-  const pin = String(100000 + (pinNumber % pinRange));
+  const pinRange=900000;
+  const pinLimit=Math.floor(0x100000000/pinRange)*pinRange;
+  const randomValues=new Uint32Array(1);
+  do{crypto.getRandomValues(randomValues);pinNumber=randomValues[0];}while(pinNumber>=pinLimit);
+  const pin=String(100000+(pinNumber%pinRange));
+  activePinHash=await hashPin(pin);
   $("room").textContent=roomId;$("pin").textContent=pin;
-  const wsUrl=serverUrl.replace(/^https:/i,"wss:")+"/signal";
-  ws=new WebSocket(wsUrl);
-  ws.onopen=async()=>send({type:"host-register",roomId,pinHash:await hashPin(pin)});
-  ws.onmessage=async ev=>{
-    const m=JSON.parse(ev.data);
-    if(m.type==="error"){say(m.message);status("Error");await stop();return;}
-    if(m.type==="host-ready"){
-      try{
-        const sourceId=$("screen").value;
-        displayStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"desktop",chromeMediaSourceId:sourceId,maxWidth:1920,maxHeight:1080,maxFrameRate:60}}});
-        createPeerConnection();
-        status("Waiting for viewer");say("Host is ready. Your room code stays the same; this PIN changes every time you start hosting.");
-        $("allowInput").disabled=false;
-        $("stop").disabled=false;
-      }catch(err){say("Could not capture the screen: "+err.message);await stop();}
-    }else if(m.type==="viewer-connected"){
-      if(!pc) createPeerConnection();
-      await makeOffer();
-    }
-    else if(m.type==="answer"&&pc){await pc.setRemoteDescription(m.description);}
-    else if(m.type==="candidate"&&pc){try{await pc.addIceCandidate(m.candidate);}catch(err){console.warn(err);}}
-    else if(m.type==="viewer-disconnected"){
-      offerStarted=false;
-      try{pc?.close();}catch{}
-      pc=null;
-      say("Viewer disconnected. Remote-control permission is still enabled; waiting for the viewer to reconnect.");
-    }
-  };
-  ws.onerror=()=>{say("Could not reach the signaling server. Check the URL and Render deployment.");status("Connection error");};
-  ws.onclose=()=>{if(pc){pc.close();pc=null;}displayStream?.getTracks().forEach(t=>t.stop());window.pcstream.setInputEnabled(false);$("allowInput").checked=false;$("allowInput").disabled=true;status("Disconnected");$("start").disabled=false;$("stop").disabled=true;};
+  $("stop").disabled=false;
+  connectSignaling();
 }
 $("refresh").addEventListener("click",loadScreens);
 $("start").addEventListener("click",start);
